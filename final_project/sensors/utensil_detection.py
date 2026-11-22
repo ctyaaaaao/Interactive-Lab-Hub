@@ -1,43 +1,54 @@
 
+#!/usr/bin/env python3
+
+import json
 import time
 import statistics
+
 import board
 import adafruit_tca9548a
 import adafruit_vcnl4040
 from adafruit_apds9960.apds9960 import APDS9960
 
+import paho.mqtt.client as mqtt
+
+
 # ============================================================
 # CONFIGURATION
 # ============================================================
 
-
 CONFIG = {
     0: {
         "name": "Chopsticks",
+        "id": "chopsticks",
         "type": "apds9960",
         "pickup": 81,
         "return": 150,
     },
     1: {
         "name": "Knife",
+        "id": "knife",
         "type": "apds9960",
         "pickup": 68,
         "return": 126,
     },
     5: {
         "name": "Spatula",
+        "id": "spatula",
         "type": "apds9960",
         "pickup": 83,
         "return": 155,
     },
     6: {
         "name": "Salt Shaker",
+        "id": "salt_shaker",
         "type": "apds9960",
         "pickup": 80,
         "return": 160,
     },
     7: {
         "name": "Pepper Grinder",
+        "id": "pepper_grinder",
         "type": "vcnl4040",
         "pickup": 120,
         "return": 300,
@@ -46,192 +57,352 @@ CONFIG = {
 
 SAMPLE_INTERVAL = 0.15
 DEBOUNCE_COUNT = 3
-DEBUG_INTERVAL = 1.0
+STATE_INTERVAL = 1.0
+
+# MQTT
+MQTT_HOST = "127.0.0.1"
+MQTT_PORT = 1883
+MQTT_EVENT_TOPIC = "kitchen/utensil/event"
+MQTT_STATE_TOPIC = "kitchen/utensil/state"
+
 
 # ============================================================
-# INITIALIZATION
+# MQTT INITIALIZATION
 # ============================================================
 
-i2c = board.I2C()
-tca = adafruit_tca9548a.TCA9548A(i2c)
-
-sensors = {}
-states = {}
-candidates = {}
-counts = {}
-
-print("\n=== SENSOR CONNECTION STATUS ===")
-
-for ch, config in CONFIG.items():
-    try:
-        if config["type"] == "vcnl4040":
-            sensor = adafruit_vcnl4040.VCNL4040(tca[ch])
-        else:
-            sensor = APDS9960(tca[ch])
-            sensor.enable_proximity = True
-
-        sensors[ch] = sensor
-        print(f"CH{ch} | {config['name']}: Connected")
-
-    except Exception as e:
-        print(f"CH{ch} | Connection ERROR: {e}")
+mqtt_connected = False
 
 
-def read_value(ch):
-    return sensors[ch].proximity
+def on_connect(client, userdata, flags, reason_code, properties):
+    global mqtt_connected
+
+    mqtt_connected = not reason_code.is_failure
+
+    if mqtt_connected:
+        print("[MQTT] Connected to broker.", flush=True)
+    else:
+        print(
+            f"[MQTT] Connection failed: {reason_code}",
+            flush=True,
+        )
 
 
-def stable_reading(ch, samples=5):
+def on_disconnect(client, userdata, disconnect_flags,
+                  reason_code, properties):
+    global mqtt_connected
+    mqtt_connected = False
+    print(
+        f"[MQTT] Disconnected: {reason_code}",
+        flush=True,
+    )
+
+
+mqtt_client = mqtt.Client(
+    mqtt.CallbackAPIVersion.VERSION2,
+    client_id="kitchen-utensils",
+)
+
+mqtt_client.on_connect = on_connect
+mqtt_client.on_disconnect = on_disconnect
+
+
+def publish_message(topic, payload, retain=False):
+    if not mqtt_connected:
+        return False
+
+    info = mqtt_client.publish(
+        topic,
+        json.dumps(payload),
+        qos=1,
+        retain=retain,
+    )
+
+    if info.rc != mqtt.MQTT_ERR_SUCCESS:
+        print(
+            f"[MQTT] Publish error: {info.rc}",
+            flush=True,
+        )
+        return False
+
+    return True
+
+
+def publish_event(ch, present, value):
+    config = CONFIG[ch]
+
+    payload = {
+        "utensil": config["id"],
+        "channel": ch,
+        "event": "returned" if present else "picked_up",
+        "present": present,
+        "proximity": value,
+        "timestamp": time.time(),
+    }
+
+    if publish_message(MQTT_EVENT_TOPIC, payload):
+        print(
+            f"[MQTT] Queued: {config['id']} "
+            f"{payload['event']}",
+            flush=True,
+        )
+
+
+def publish_states(states):
+    payload = {
+        "timestamp": time.time(),
+        "utensils": {
+            CONFIG[ch]["id"]: {
+                "present": present,
+                "channel": ch,
+            }
+            for ch, present in states.items()
+        },
+    }
+
+    publish_message(
+        MQTT_STATE_TOPIC,
+        payload,
+        retain=False,
+    )
+
+
+# ============================================================
+# SENSOR INITIALIZATION
+# ============================================================
+
+def initialize_sensors():
+    print("\n=== SENSOR CONNECTION STATUS ===")
+
+    i2c = board.I2C()
+    tca = adafruit_tca9548a.TCA9548A(i2c)
+
+    sensors = {}
+
+    for ch, config in CONFIG.items():
+        try:
+            if config["type"] == "vcnl4040":
+                sensor = adafruit_vcnl4040.VCNL4040(
+                    tca[ch]
+                )
+            else:
+                sensor = APDS9960(tca[ch])
+                sensor.enable_proximity = True
+
+            # Verify that the sensor responds
+            sensor.proximity
+
+            sensors[ch] = sensor
+
+            print(
+                f"CH{ch} | {config['name']:<15} "
+                "| Connected",
+                flush=True,
+            )
+
+        except Exception as e:
+            print(
+                f"CH{ch} | {config['name']}: "
+                f"Connection ERROR - {e}",
+                flush=True,
+            )
+
+    return i2c, sensors
+
+
+def stable_reading(sensor, samples=5):
     values = []
+
     for _ in range(samples):
-        values.append(read_value(ch))
+        values.append(sensor.proximity)
         time.sleep(0.05)
+
     return statistics.median(values)
 
 
 # ============================================================
-# INITIAL STATES
+# MAIN DETECTION
 # ============================================================
 
-print("\n=== INITIAL UTENSIL STATES ===")
+def run_detection(sensors):
+    states = {}
+    candidates = {}
+    counts = {}
 
-# Allow sensors to settle
-time.sleep(1)
+    print("\n=== INITIAL UTENSIL STATES ===")
 
-for ch, config in CONFIG.items():
-    if ch not in sensors:
-        continue
+    time.sleep(1)
 
-    if config["pickup"] is None:
-        print(
-            f"CH{ch} | {config['name']}: "
-            "Diagnostic mode"
-        )
-        continue
+    for ch, sensor in sensors.items():
+        config = CONFIG[ch]
+
+        try:
+            value = stable_reading(sensor)
+
+            midpoint = (
+                config["pickup"] + config["return"]
+            ) / 2
+
+            present = value >= midpoint
+
+            states[ch] = present
+            candidates[ch] = None
+            counts[ch] = 0
+
+            status = "Present" if present else "Removed"
+
+            print(
+                f"CH{ch} | {config['name']}: "
+                f"{status} (Reading: {value:.0f})",
+                flush=True,
+            )
+
+        except Exception as e:
+            print(
+                f"CH{ch} | Initialization ERROR: {e}",
+                flush=True,
+            )
+
+    if not states:
+        print("ERROR: No active sensors.")
+        return
+
+    print("\n=== UTENSIL DETECTION STARTED ===")
+    print("Press Ctrl+C to stop.\n")
+
+    last_state_publish = 0.0
 
     try:
-        value = stable_reading(ch)
-
-        # Start from measured state, not assumed state
-        midpoint = (
-            config["pickup"] + config["return"]
-        ) / 2
-
-        states[ch] = value >= midpoint
-        candidates[ch] = None
-        counts[ch] = 0
-
-        status = "Present" if states[ch] else "Removed"
-
-        print(
-            f"CH{ch} | {config['name']}: "
-            f"{status} (Reading: {value:.0f})"
-        )
-
-    except Exception as e:
-        print(f"CH{ch} | Initialization ERROR: {e}")
-
-
-# ============================================================
-# DETECTION
-# ============================================================
-
-print("\n=== UTENSIL DETECTION STARTED ===")
-print("Press Ctrl+C to stop.\n")
-
-last_debug = time.monotonic()
-
-try:
-    while True:
-        debug_values = {}
-
-        for ch, config in CONFIG.items():
-            if ch not in sensors:
-                continue
-
-            try:
-                value = read_value(ch)
-
-                # Channels without valid thresholds:
-                # Monitor raw proximity only
-                if config["pickup"] is None:
-                    debug_values[ch] = value
-                    continue
-
+        while True:
+            for ch, sensor in sensors.items():
                 if ch not in states:
                     continue
 
-                current_state = states[ch]
+                config = CONFIG[ch]
 
-                # Hysteresis
-                if current_state:
-                    observed = (
-                        False
-                        if value <= config["pickup"]
-                        else True
-                    )
-                else:
-                    observed = (
-                        True
-                        if value >= config["return"]
-                        else False
-                    )
+                try:
+                    value = sensor.proximity
+                    current = states[ch]
 
-                # Debounce
-                if observed != current_state:
-                    if candidates[ch] == observed:
-                        counts[ch] += 1
+                    # Hysteresis
+                    if current:
+                        observed = not (
+                            value <= config["pickup"]
+                        )
                     else:
-                        candidates[ch] = observed
-                        counts[ch] = 1
+                        observed = (
+                            value >= config["return"]
+                        )
 
-                    if counts[ch] >= DEBOUNCE_COUNT:
-                        states[ch] = observed
+                    # Debounce
+                    if observed != current:
+
+                        if candidates[ch] == observed:
+                            counts[ch] += 1
+                        else:
+                            candidates[ch] = observed
+                            counts[ch] = 1
+
+                        if counts[ch] >= DEBOUNCE_COUNT:
+                            states[ch] = observed
+                            candidates[ch] = None
+                            counts[ch] = 0
+
+                            timestamp = time.strftime(
+                                "%H:%M:%S"
+                            )
+
+                            event = (
+                                "returned"
+                                if observed
+                                else "picked up"
+                            )
+
+                            print(
+                                f"[{timestamp}] "
+                                f"{config['name']} "
+                                f"{event} (CH{ch})",
+                                flush=True,
+                            )
+
+                            publish_event(
+                                ch,
+                                observed,
+                                value,
+                            )
+
+                    else:
                         candidates[ch] = None
                         counts[ch] = 0
 
-                        timestamp = time.strftime("%H:%M:%S")
+                except Exception as e:
+                    print(
+                        f"CH{ch} ({config['name']}) "
+                        f"read ERROR: {e}",
+                        flush=True,
+                    )
 
-                        event = (
-                            "returned"
-                            if observed
-                            else "picked up"
-                        )
+            # Periodic state broadcast
+            now = time.monotonic()
 
-                        print(
-                            f"[{timestamp}] "
-                            f"{config['name']} {event} "
-                            f"(CH{ch})",
-                            flush=True
-                        )
-                else:
-                    candidates[ch] = None
-                    counts[ch] = 0
+            if now - last_state_publish >= STATE_INTERVAL:
+                publish_states(states)
+                last_state_publish = now
 
-            except Exception as e:
-                print(f"CH{ch} reading ERROR: {e}")
+            time.sleep(SAMPLE_INTERVAL)
 
-        # Print diagnostic values once per second
-        now = time.monotonic()
+    except KeyboardInterrupt:
+        print("\nUtensil detection stopped.")
 
-        if now - last_debug >= DEBUG_INTERVAL:
-            if debug_values:
-                details = " | ".join(
-                    f"CH{ch} {CONFIG[ch]['name']}: {value}"
-                    for ch, value in debug_values.items()
-                )
-                print(f"[DEBUG] {details}", flush=True)
+    finally:
+        print("\n=== FINAL UTENSIL STATES ===")
 
-            last_debug = now
+        for ch, present in states.items():
+            status = "Present" if present else "Removed"
 
-        time.sleep(SAMPLE_INTERVAL)
+            print(
+                f"CH{ch} | {CONFIG[ch]['name']}: "
+                f"{status}"
+            )
 
-except KeyboardInterrupt:
-    print("\nUtensil detection stopped.")
 
-finally:
-    print("\n=== FINAL UTENSIL STATES ===")
+# ============================================================
+# ENTRY POINT
+# ============================================================
 
-    for ch, present in states.items():
-        status = "Present" if present else "Removed"
-        print(f"{CONFIG[ch]['name']}: {status}")
+def main():
+    i2c = None
+
+    try:
+        print("Connecting to MQTT broker...")
+
+        mqtt_client.connect(
+            MQTT_HOST,
+            MQTT_PORT,
+            keepalive=60,
+        )
+
+        mqtt_client.loop_start()
+
+        i2c, sensors = initialize_sensors()
+        run_detection(sensors)
+
+    except KeyboardInterrupt:
+        print("\nProgram interrupted.")
+
+    except Exception as e:
+        print(f"ERROR: {e}")
+
+    finally:
+        print("\nShutting down...")
+
+        mqtt_client.disconnect()
+        mqtt_client.loop_stop()
+
+        if i2c is not None:
+            i2c.deinit()
+
+        print("Program exited.")
+
+
+if __name__ == "__main__":
+    main()
