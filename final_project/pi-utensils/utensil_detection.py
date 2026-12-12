@@ -2,6 +2,8 @@
 #!/usr/bin/env python3
 
 import json
+import os
+import uuid
 import time
 import statistics
 
@@ -60,10 +62,15 @@ DEBOUNCE_COUNT = 3
 STATE_INTERVAL = 1.0
 
 # MQTT
-MQTT_HOST = "127.0.0.1"
+MQTT_HOST = os.environ.get("KITCHEN_MQTT_HOST", "farlab.infosci.cornell.edu")
 MQTT_PORT = 1883
-MQTT_EVENT_TOPIC = "kitchen/utensil/event"
-MQTT_STATE_TOPIC = "kitchen/utensil/state"
+MQTT_PREFIX = os.environ.get("KITCHEN_MQTT_PREFIX", "IDD/jianing-kitchen/utensil")
+MQTT_EVENT_TOPIC = MQTT_PREFIX + "/event"
+MQTT_STATE_TOPIC = MQTT_PREFIX + "/state"
+SESSION_ID = uuid.uuid4().hex
+message_seq = 0
+sensor_valid = {}
+last_success = {}
 
 
 # ============================================================
@@ -99,16 +106,25 @@ def on_disconnect(client, userdata, disconnect_flags,
 
 mqtt_client = mqtt.Client(
     mqtt.CallbackAPIVersion.VERSION2,
-    client_id="kitchen-utensils",
+    client_id="kitchen-utensils-" + SESSION_ID[:8],
 )
 
+mqtt_client.username_pw_set(
+    os.environ.get("KITCHEN_MQTT_USER", "idd"),
+    os.environ.get("KITCHEN_MQTT_PASSWORD"),
+)
+mqtt_client.max_queued_messages_set(20)
+mqtt_client.reconnect_delay_set(1, 10)
 mqtt_client.on_connect = on_connect
 mqtt_client.on_disconnect = on_disconnect
 
 
 def publish_message(topic, payload, retain=False):
+    global message_seq
     if not mqtt_connected:
         return False
+    message_seq += 1
+    payload = {**payload, "session_id": SESSION_ID, "seq": message_seq}
 
     info = mqtt_client.publish(
         topic,
@@ -154,6 +170,8 @@ def publish_states(states):
             CONFIG[ch]["id"]: {
                 "present": present,
                 "channel": ch,
+                "valid": sensor_valid.get(ch, False),
+                "last_success": last_success.get(ch),
             }
             for ch, present in states.items()
         },
@@ -245,6 +263,8 @@ def run_detection(sensors):
             present = value >= midpoint
 
             states[ch] = present
+            sensor_valid[ch] = True
+            last_success[ch] = time.time()
             candidates[ch] = None
             counts[ch] = 0
 
@@ -281,6 +301,8 @@ def run_detection(sensors):
 
                 try:
                     value = sensor.proximity
+                    sensor_valid[ch] = True
+                    last_success[ch] = time.time()
                     current = states[ch]
 
                     # Hysteresis
@@ -335,6 +357,9 @@ def run_detection(sensors):
                         counts[ch] = 0
 
                 except Exception as e:
+                    sensor_valid[ch] = False
+                    candidates[ch] = None
+                    counts[ch] = 0
                     print(
                         f"CH{ch} ({config['name']}) "
                         f"read ERROR: {e}",
@@ -374,6 +399,9 @@ def main():
 
     try:
         print("Connecting to MQTT broker...")
+
+        if not os.environ.get("KITCHEN_MQTT_PASSWORD"):
+            raise RuntimeError("Set KITCHEN_MQTT_PASSWORD")
 
         mqtt_client.connect(
             MQTT_HOST,
