@@ -1,268 +1,201 @@
 # Recipe in Motion
 
-### A wearable, touch-free guide to making a scallion egg pancake
+### Cooking guidance through wearable gestures and utensil sensing
 
+![Recipe in Motion: wearable sensors, utensil station, and recipe interface](img/product.JPG)
+
+**Individual report:** Tzu-Yao Chang (`tc845`)  
+**Team:** Jianing Li, Aurora Jiaxin Shen, and Tzu-Yao Chang  
 **Course:** Cornell Tech — Developing & Designing Interactive Devices, Fall 2026
-**Team:** Jianing Li (`jl4837`), Aurora Jiaxin Shen (`js3996`), Tzu-Yao Chang (`tc845`)
-**Individual repository:** Jianing Li · **Report updated:** December 9, 2026
 
-Recipe in Motion combines wearable motion sensing, an instrumented utensil station, and an interactive recipe. A novice cook can keep their hands on the task, confirm progress with head gestures, receive feedback about cooking movements, and see which utensil to pick up or return. We narrowed a broad exploration of movement-based interaction to one complete recipe so that the physical actions, interface, and feedback could be developed together.
+Recipe in Motion is an interactive cooking prototype for making a scallion egg pancake. It combines a recipe webpage, head and hand motion sensors, and a station that detects whether utensils have been picked up or returned. Our goal was to help a cook follow instructions while their hands are occupied with ingredients and tools.
 
-> **Documentation status:** The implementation and technical-development record are archived below. Original student sketches, final product photographs, human-participant test evidence, and the demonstration video are still to be inserted. **ADD MEDIA / ADD RESULTS** blocks identify missing material; they are not evidence that a test has been completed.
+My main contribution was **utensil detection and communication**: connecting the physical tool station to the rest of the system. This report describes the shared project from that perspective, including the material-related sensing problem I worked on and what we learned during guided user testing.
 
-**Quick links:** [Start the complete system](docs/RUNNING.md) · [Wiring and assembly](docs/HARDWARE.md) · [Recognition implementation](docs/RECOGNITION.md) · [User-test worksheet](docs/USER_TESTS.md) · [Media checklist](assets/README.md)
 
-> **ADD MEDIA — Final product photograph**
-> Place a real photograph in `assets/product/`: show the wearable sensors, five utensil stations, two Pis, and recipe screen in the same setup. Add a caption identifying the photographed version and whether the pan was heated.
-> <!-- After adding the photo: ![Complete Recipe in Motion prototype](assets/product/final-setup.jpg) -->
+## The cooking experience
 
-## 1. Project selection: problem, motivation, and experience
+The cook wears a sensor-equipped chef's hat and hand sensors and follows one action at a time on the webpage. The utensil station has designated positions for a knife, chopsticks, spatula, salt grinder, and pepper grinder. Proximity readings provide evidence that a tool has left or returned to its position.
 
-Following a cooking tutorial can require switching attention between food, tools, and a screen. Touch input becomes inconvenient when hands are occupied, wet, or covered in ingredients. For a beginner, a second difficulty is knowing what comes next: which tool to use, what action to perform, and whether the interface accepted an input.
+The intended interaction connects three kinds of input:
 
-Our design question was: **How can deliberate body commands and naturally occurring cooking movements work together without taking control away from the cook?** Head gestures provide explicit commands. Hand signals provide action evidence. Utensil presence adds context. The interface keeps these signals distinct: a movement animation is not a claim that food is cooked or that an ingredient has been measured.
-
-The intended user is a novice following a single, structured recipe at a prepared station. This is a tethered course prototype, not an everyday consumer kitchen product. The wearable form, cables, and dependence on station layout remain constraints to evaluate with users.
-
-### Intended interaction
-
-| User action | System response | Boundary |
-|---|---|---|
-| Nod forward | Mark the current action complete; show completion feedback and a sound cue | An explicit user judgment, not automatic food inspection |
-| Nod right | Enter the next action after the required completion/return conditions | Prevent accidental skips |
-| Nod left | Undo completion or return to a previous action | A recovery path for an unintended command |
-| Pick up the highlighted tool | Show pickup feedback when its station reports a valid absence transition | Detects presence at a known station, not arbitrary tool identity |
-| Chop, stir, twist, or flip | Show matching movement feedback when recognized in the relevant step | Classifier outputs are candidates, not guaranteed truth |
-| Return the tool | Acknowledge the valid return transition within the current step | Does not verify safe blade orientation or burner state |
-| Finish the recipe | Show a session memory with recorded timing and interaction information | Stored locally in this browser, not a cloud account |
-
-## 2. Updated project plan
-
-### Big idea and scope
-
-The initial idea was a wearable sensing toolkit for active commands and incidental movement across different activities. After feedback to design around a concrete task, we focused on a scallion egg pancake. The final scope is one interactive recipe, four wearable sensing modules, five utensil stations, a screen, and visual/audio feedback. The working implementation uses interpretable rules rather than a trained machine-learning classifier.
-
-### Timeline
-
-Dates below distinguish planned milestones from implementation records. The exhibition date and any later participant sessions should be filled from the team's actual records.
-
-| Period | Plan or recorded development |
+| Input | Role in the recipe |
 |---|---|
-| November 11 — planned | Select a direction and agree on the project idea |
-| Week of November 16 — development discussion | Compare IMUs, sensor placement, multiplexer connections, and possible flex/proximity inputs |
-| November 21 — archived test | Collect and inspect head/hand events; record the mixed-action test linked in Section 7 |
-| November 22–23 — integration | Connect the recipe interface, motion bridge, and teammate's MQTT utensil publisher; add state validity checks, recovery, and explicit manual controls |
-| November 30 — operation | Consolidate restart instructions for two Pis and a laptop |
-| December 7 — interface iteration | Integrate the teammate's Sarah voice recordings, with exact-text matching and browser-speech fallback |
-| Early December — planned exhibition | **ADD RESULTS:** actual date, setup, participants, and changes made after testing |
-| December 9 — documentation | Assemble this individual-repository report, code archive, reconstruction diagrams, and media placeholders |
+| Head gestures | Confirm an action, move forward, or undo/go back |
+| Hand motion | Provide movement feedback for actions such as chopping, stirring, twisting, and flipping |
+| Utensil presence | Help the interface acknowledge tool pickup and return during the relevant step |
 
-### Parts and materials
+In the team's interaction mapping, a forward nod confirms completion, a rightward gesture advances, and a leftward gesture provides undo/back navigation. The webpage also provides manual controls. During testing, we used those controls when repeated head gestures did not succeed.
 
-| Quantity | Component | Role / status |
+The recipe moves through chopping scallion, combining ingredients, seasoning, stirring, preparing the pan, cooking, flipping, and plating. The user remains responsible for judging whether a cooking action is complete. Tool presence and detected movement do not establish food doneness or ingredient quantity.
+
+## My contribution: making utensils part of the interface
+
+I focused on detecting whether an object was placed at its assigned station and communicating that state to the recipe system. Rather than requiring the user to press a button after every pickup, the physical station supplies an additional input to the interface.
+
+### Presence sensing
+
+We used proximity sensors to distinguish an occupied tool position from an empty one. These readings indicate nearby objects rather than a calibrated measurement of distance. Each sensor is associated with a known tool location; the system does not identify arbitrary utensils anywhere on the table.
+
+An important problem emerged with the **glass salt and pepper containers**. Their material made presence detection unreliable. We addressed this by adding tape underneath the salt container, providing a more detectable surface. This was a small physical change with a direct effect on the sensing setup: the object and its surface were part of the interaction design, not just props placed above the electronics.
+
+The confirmed intervention was tape beneath the salt container. The available record does not separately establish what modification, if any, was made to the pepper container.
+
+### Communication with the recipe system
+
+The team's documented architecture uses a Raspberry Pi to acquire utensil readings and publish their state through MQTT. A bridge normalizes the utensil messages and delivers updates to the browser using server-sent events. A separate Raspberry Pi handles wearable motion sensing.
+
+```mermaid
+flowchart LR
+    A[Utensil proximity sensors] --> B[Utensil Raspberry Pi]
+    B -->|MQTT| C[Bridge]
+    D[Wearable motion sensors] --> E[Motion Raspberry Pi]
+    E --> C
+    C -->|Server-sent events| F[Recipe webpage]
+    F --> G[Visual and audio feedback]
+```
+
+My work centered on the utensil sensing and communication portion. Wearable recognition, webpage behavior, and the final interaction were developed together with my teammates.
+
+## How the prototype developed
+
+The project began with a broader interest in movement-based interaction for situations where hands are busy. The team narrowed that idea to a single recipe so that tool choices, physical movements, and screen instructions could be developed around a concrete task.
+
+### From bench tests to a wearable setup
+
+![Early sensor setup with modules temporarily mounted on cardboard](img/test_sensors.jpg)
+
+*Early sensor testing setup. Temporary mounting made the electronics accessible during development.*
+
+![Team assembling and adjusting the wearable prototype](img/test_process.jpg)
+
+*Wearable assembly and adjustment during development, before the final product arrangement.*
+
+![Internal rehearsal with the recipe interface and wearable sensors](img/self_test2.jpg)
+
+*Internal rehearsal with the head and hand sensors alongside the recipe webpage.*
+
+![Team member rehearsing the stirring interaction](img/self_test.jpg)
+
+*Internal interaction testing with the stirring instruction visible on the screen. Team rehearsals are separate from the five external user tests described below.*
+
+### Changes and what motivated them
+
+| Problem or design need | Response | What we learned |
+|---|---|---|
+| The original concept covered too many possible activities | Focus on one scallion egg pancake recipe | A concrete task made the required tools and interactions easier to define |
+| Glass seasoning containers were difficult to detect reliably | Add tape beneath the salt container | Surface material affects proximity sensing and must be tested with the actual object |
+| Head commands sometimes failed repeatedly | Provide guidance and use the webpage controls when needed | A fallback kept a session moving, but facilitator assistance remained part of the tested experience |
+| Utensil detection stopped working during final testing | Restart the system; detection resumed | Restarting restored operation in that instance; the underlying cause remains unconfirmed |
+| Users wanted feedback closer to the cooking task | Identify a physical status cue as a future direction | Touch-free input alone does not remove the need to look away at a screen |
+
+Original student sketches and early notes should be added here if available. The photographs above document development and assembly, but do not replace the original ideation record.
+
+## Testing with five users
+
+We tested the prototype with **five people outside the team**. Each went through all recipe steps, with guidance from team members during the process. These were facilitated sessions, so they do not demonstrate independent completion without assistance. The exact test date has not yet been recorded in this draft.
+
+![Guided user testing at the cooking station](img/user_test1.jpg)
+
+*A guided testing session with the assembled cooking station and wearable prototype.*
+
+![Participant stirring while wearing the prototype](img/user_test2.jpg)
+
+*A participant using chopsticks to stir while wearing the prototype, with facilitators nearby.*
+
+### What happened during testing
+
+**Utensil detection required a restart.** The sensing system malfunctioned during the final user tests. We restarted it, after which it worked again. We suspected that the problem might be related to having left the system running for a long time, but we did not establish a root cause. This experience exposed a reliability issue that should be investigated through longer-duration testing.
+
+**Head commands were difficult for some users.** Successful input depended on performing the movement at a particular angle. Users sometimes tried several times without triggering the intended command. We provided guidance, and when repeated attempts still failed, we advanced the recipe manually through the webpage. Those interventions were part of the session and should not be counted as successful gesture recognition.
+
+**Users asked for a physical indication of progress or correctness.** Several users felt that relying on the webpage was not helpful enough while cooking. They suggested a physical object that could indicate whether they were at the correct step or whether their action had been accepted. This feedback suggests that the next version should bring status feedback closer to the workspace.
+
+These observations are qualitative. We did not record per-command success counts, independent completion rates, or timed recovery measurements, so this report does not assign numerical accuracy or usability scores.
+
+### Testing video
+
+[Watch the original user-testing clip](media/user_test.MOV)
+
+The clip records a participant wearing the assembled prototype at the cooking station with facilitators nearby. Sampled frames show head-position changes early in the clip, pouring water around 25 seconds, and handling the flour bag near the end. The laptop faces away from the camera, so the clip does not make the interface response readable or independently verify which commands were accepted. It documents a portion of a session rather than the entire recipe.
+
+For a clearer demonstration, add a short recording that shows the participant and readable interface together: pick up a tool, show the resulting tool-state change, perform a head command, and show its response. Identify any manual assistance. The existing clip should remain available as the original test record.
+
+## Project plan and materials
+
+### Big idea and final scope
+
+The project explores how explicit body commands, cooking movements, and tool context can work together in a recipe guide. The final scope is one recipe, a wearable sensing setup, five instrumented utensil positions, and a webpage with visual and audio feedback.
+
+### Development timeline
+
+The dated entries below come from the team's development report. They describe shared work rather than claiming that every task was performed by me.
+
+| Period | Milestone |
+|---|---|
+| November 11 — planned | Select the project direction |
+| Week of November 16 | Explore sensor types, placement, and connections |
+| November 21 | Record a developer motion test |
+| November 22–23 | Integrate motion, utensil messages, and the recipe interface |
+| November 30 | Consolidate operation of the two Pis and laptop |
+| December 7 | Iterate on voice guidance |
+| Final testing - Decembet 7 | Run guided sessions with five external users; record faults and feedback |
+
+### Parts needed
+
+The following list follows the shared technical report. Exact breakout versions, sensor-to-channel assignments, adapters, and supply details must be checked against the archived build documentation.
+
+| Quantity | Part | Purpose |
 |---:|---|---|
-| 2 | Raspberry Pis with separate appropriate power supplies and storage | Wearable acquisition and utensil acquisition; motion Pi identified as Pi 5 Model B |
-| 2 | TCA9548A-compatible eight-channel I²C multiplexers | Isolate same-address sensors on each Pi |
-| 2 | LSM6DS3-family accelerometer/gyroscope breakouts | Left hand and forehead; current logged identity `0x6A` selects the TR-C driver |
-| 1 | BNO055 breakout | Right hand, accelerometer and gyroscope data in IMUPLUS mode |
-| 1 | MSA311 breakout | Right temple, acceleration only |
-| 4 | APDS9960 proximity breakouts | Chopsticks, knife, spatula, and salt stations |
-| 1 | VCNL4040 proximity breakout | Pepper station |
-| 1 | Laptop, browser, and network access | Recipe screen, development server, SSH forwarding |
-| As needed | Qwiic/STEMMA QT cables, Pi adapters, insulated connections, mounting materials | Exact adapter SKU, cable lengths, and enclosure dimensions: **ADD BUILD DETAILS** |
-| 1 set | Pan, spatula, chopsticks, knife, board, bowl, measuring spoon, salt/pepper grinders | Physical recipe props; spoon is not proximity-instrumented |
-| Per session | Scallion, egg, water, flour, salt, optional pepper, oil | Pre-portioned ingredients; quantities are in `recipeConfig.ts` |
-
-Flex sensors, ADCs, NFC tool tags, and general-purpose activity recognition were considered but are **not required by the archived final implementation**. We do not include them in the final wiring diagram or claim that they were deployed.
+| 2 | Raspberry Pis, storage, and appropriate power supplies | Separate wearable and utensil acquisition |
+| 2 | TCA9548A-compatible I²C multiplexers | Connect sensors on separate channels |
+| 4 | APDS9960 proximity breakouts | Knife, chopsticks, spatula, and salt positions |
+| 1 | VCNL4040 proximity breakout | Pepper position |
+| 2 | LSM6DS3-family motion breakouts | Left hand and forehead |
+| 1 | BNO055 motion breakout | Right hand |
+| 1 | MSA311 accelerometer breakout | Right temple |
+| 1 | Laptop and network connection | Recipe interface and system communication |
+| As needed | Cables, adapters, tape, mounting materials, chef's hat, wearable garment, and gloves | Assembly and sensor mounting |
+| 1 set | Utensils, seasoning containers, bowl, board, pan, and cooking equipment | Recipe workspace |
+| Per session | Scallion, egg, flour, water, oil, salt, and optional pepper | Recipe ingredients |
 
 ### Fall-back plan
 
-The interface retains explicit buttons for completion, next/undo, tool pickup/return, and motion preview. A facilitator-assisted interaction can therefore be documented without pretending it was sensed. Record every intervention during a user test. Head and hand pipelines are separate, so a hand fault need not invalidate an otherwise valid head event, although shared-bus delays can affect timing.
+The webpage's manual controls allow a facilitator to continue the recipe when a sensed input fails. We used this fallback during user testing when head gestures were not accepted. For the utensil fault, restarting restored operation. Future testing should record each intervention and distinguish sensing failures from communication failures.
 
-A separate exhibition prototype, `motion_demo.py`, accepts generic movement plus recipe/tool context and supports single-hand degradation. It is retained as a clearly identified development alternative. **The primary submission and default bridge path use `motion_live.py`, which performs action-specific classification.** Results from the simplified alternative or preview buttons must not be reported as classifier accuracy. The [startup guide](docs/RUNNING.md) starts the classifier without `--demo`.
+## Rebuilding and archiving the system
 
-## 3. Original exploration of ideas — student work only
+The finished submission must retain a full copy of the final implementation in my own lab repository. The supplied teammate README names the following files and folders; they are an archive checklist until the actual source has been copied here and verified.
 
-**ADD ORIGINAL WORK:** Upload the team's own initial conceptual sketches and handwritten notes to [assets/original-ideas](assets/original-ideas/README.md). Identify the author and date of each item. This section is intentionally reserved for student-created material because the course prohibits AI assistance for initial exploration.
-
-Suggested evidence slots, to be filled only with existing authentic work:
-
-- **Sketch A:** original wearable or input/output concept — author/date: **TO ADD**.
-- **Sketch B:** alternative scenario or form-factor comparison — author/date: **TO ADD**.
-- **Notes C:** the team's own early movement/feedback mapping — author/date: **TO ADD**.
-
-The technical diagrams later in this report were generated from the implemented system for documentation. They are **not** presented as original ideation sketches.
-
-## 4. Design development and iterations
-
-### From a sensing toolkit to one cooking task
-
-Our early discussions considered head, hand, and wrist inputs in cooking, exercise, and other hands-occupied situations. The instructor encouraged a concrete scenario: what is being cooked, which moments need touch-free input, and what people will physically do during the class demonstration. This shifted the design from a general gesture controller toward a step-by-step cooking interaction.
-
-The recipe contains contrasting movements: repeated cutting, periodic stirring, discrete grinder twists, and a potentially slow spatula flip. Preparing ingredients and putting tools back are embedded in those actions rather than treated as separate headline tasks. All stirring uses chopsticks in the final recipe.
-
-> **ADD MEDIA — Scenario and physical development**
-> Insert real photographs of the early mounting experiments, the utensil-station layout, and the complete recipe rehearsal in `assets/process/`. Caption the design question and change shown by each image.
-
-### Decisions driven by implementation and feedback
-
-| Earlier approach or observed issue | Revision | Evidence / remaining limitation |
-|---|---|---|
-| Tutorial playback as the main output | Build a recipe with explicit action states, tool feedback, and a session memory | Archived React state machine and recipe configuration |
-| Several possible tools for stirring | Standardize stirring on chopsticks | Current `actionTools` and recipe copy |
-| Tool-return instructions as separate recipe actions | Embed pickup and return in the relevant cooking step | `UtensilPanel` and recipe reducer |
-| Completion and navigation could be confused | Separate forward-confirm from right-next; keep left-undo | Head events and reducer tests |
-| Utensil notification was far from the illustration | Place feedback near the cooking scene and provide manual recovery | `CookingScreen` and `UtensilPanel` |
-| IMUs sometimes reset or stop producing valid data | Inspect configuration, reject invalid samples, clear incomplete windows, and attempt bounded-backoff recovery | Recovery tests and recorded I/O faults; long-term reliability is still unproven |
-| A channel-selection error could leave the bus locked | Release the lock on errors and impose a lock-wait timeout | `safe_mux.py` and its tests |
-| Configuration checks repeatedly switched the mux | Read a small register group under one channel selection | `read_regs` and register-batching test |
-| Repeated failures led to 30-second waits | Retry after 0.5, 1, 2, then 5 seconds; verify five good samples | `sensor_recovery.py`; retries do not repair a persistent electrical fault |
-| Browser voice sounded mechanical | Add prerecorded ElevenLabs Sarah clips from the teammate repository | Exact text matching; changed instructions fall back to browser speech |
-
-The wiring investigation also found a deformed mux connector and a high-resistance extension connection in the team's earlier tests. Correcting those connections helped, but later intermittent errors remained. We therefore distinguish a recovered reading from proof that the underlying communication problem has been eliminated.
-
-## 5. Final interaction and recipe
-
-The screen presents one action at a time with a large illustration, short instruction, progress feedback, and an explicit completion control. Inputs are interpreted against the active action, not a previewed step. A fresh, valid tool transition can acknowledge pickup or return. Manual fallback controls remain identifiable.
-
-| Stage | Prepared task / reference amount | Input and feedback | Completion criterion |
-|---|---|---|---|
-| Chop | Half a scallion, supplied in sections; cut into thin rings | Knife pickup; cutting feedback; knife return | Cook confirms that chopping is finished |
-| Mix ingredients | 1 egg, 45 mL water, 3 level 15 mL scoops of flour | Separate instructions; spoon handled within adding flour | Explicit confirmation; no weighing or scoop sensor |
-| Season | 2 salt-grinder twists; optionally 2 pepper twists | Correct grinder pickup, twist candidates, return feedback | User confirms; twist counts are not calibrated mass |
-| Stir | Chopsticks; about 30 seconds, then inspect batter | Stir feedback and active-feedback time | Cook checks for dry flour/lumps and confirms or continues |
-| Add scallion | Add chopped scallion; stir about 5–10 seconds | Chopsticks for stirring, pickup/return inside the action | User confirmation |
-| Prepare pan | 2.5 mL oil into the unheated pan, then heat and pour batter | Oil is a confirmation-only action; reference preheat timing | User confirms each action |
-| First side / flip | Reference first-side interval about 90–120 seconds | Visual cooking cues; spatula pickup and flip candidate feedback | Cook checks the pancake and confirms the flip |
-| Finish | Reference second-side interval about 45–60 seconds; turn heat off and plate | Reference timer, explicit heat-off and plating controls | User confirms; no temperature or doneness sensing |
-
-These quantities and times are prototype recipe parameters, not measured sensor outcomes. The tool station does not detect a hot pan or verify that a burner is off.
-
-### Visual, audio, and memory outputs
-
-The screen uses movement feedback for chopping, stirring, twisting, and flipping; completion marks and sound distinguish accepted commands from ongoing motion. Sarah recordings are bundled with the site and require no runtime voice API key. Fifteen of the nineteen current action texts match the available recordings; four changed instructions use browser speech so that spoken content does not contradict the recipe.
-
-The final memory view derives a recipe timeline, active-feedback durations, pauses, and interaction history from the session. It stores records in browser `localStorage`. These are interface records, not independently measured food quality, hand accuracy, or tool safety. Clearing browser storage or changing origin/device can remove or separate the record.
-
-> **ADD MEDIA — Final interface and product**
-> Add screenshots of pickup feedback, a recognized movement, completion, and session memory in `assets/product/`. Add real wearable and station photographs with mounting orientation visible. Do not use generated product images as evidence of the built device.
-
-## 6. Technical architecture and reproducibility
-
-![Two-Pi system architecture and laptop interface](assets/diagrams/system-architecture.png)
-
-[Editable SVG](assets/diagrams/system-architecture.svg) · [Diagram source](scripts/draw_documentation.py)
-
-The wearable Pi reads four mux channels in one sequential acquisition loop. `motion_live.py` produces newline-delimited JSON events; diagnostics use stderr. The bridge starts that child process, normalizes teammate MQTT state, and sends server-sent events to the browser. A Mac SSH tunnel connects local port 18765 to bridge port 8765. Vite serves the webpage on port 5173. MQTT and SSE are different links: a working sensor printout alone does not prove either network path is connected.
-
-![Sensor wiring and channel map](assets/diagrams/sensor-wiring.png)
-
-[Editable SVG](assets/diagrams/sensor-wiring.svg) · [Pin-level reference and assembly notes](docs/HARDWARE.md)
-
-The diagram documents logical connections and a reference Pi-to-Qwiic adapter route. The exact physical adapter and enclosure must be confirmed by the final assembly photos. Each mux channel carries 3.3 V, ground, SDA, and SCL; it is not a chain of all sensors on one unisolated address. The two Pis communicate over the network, not by joining their I²C lines.
-
-### Recognition implementation
-
-![Independent head and hand recognition, faults, and interface interpretation](assets/diagrams/interaction-pipeline.png)
-
-The submitted classifier is a transparent heuristic implementation. It does not contain a trained Random Forest or learned time-series model. Head gestures use signed angular-velocity patterns and a cooldown. Hand classification uses approximately two seconds of valid, time-aligned left/right readings, angular-velocity RMS, acceleration variation, axis-energy fractions, and autocorrelation-based periodicity. A separate event segmenter allows slower flips, and twist strokes retain direction.
-
-`unknown` is a valid output. Invalid sensor states stop affected classification and clear incomplete windows. The classifier requires both hands; the separate exhibition alternative has a different single-hand policy. Exact thresholds, units, timing rules, and code references are in [RECOGNITION.md](docs/RECOGNITION.md).
-
-### Archive and reproduction entry points
-
-| Purpose | Source |
+| Area | Items named in the shared implementation report |
 |---|---|
-| Action-specific classifier | [motion_live.py](motion_live.py) |
-| Hardware initialization / guided capture | [motion_capture.py](motion_capture.py) |
-| Fault recovery / mux lock handling | [sensor_recovery.py](sensor_recovery.py), [safe_mux.py](safe_mux.py) |
-| Bridge and MQTT normalization | [sensor_bridge.py](bridge/sensor_bridge.py), [utensil_mqtt.py](bridge/utensil_mqtt.py) |
-| Teammate utensil publisher | [pi-utensils](pi-utensils/) |
-| Recipe, amounts, text, action/tool mapping | [recipeConfig.ts](src/config/recipeConfig.ts) |
-| State transitions / manual overrides | [recipeState.ts](src/state/recipeState.ts), [UtensilPanel.tsx](src/sensors/UtensilPanel.tsx) |
-| Message validation / action routing | [protocol.ts](src/sensors/protocol.ts), [sensorAdapter.ts](src/sensors/sensorAdapter.ts) |
-| Visual patterns and motion scenes | [illustrations](src/illustrations/), [components](src/components/), [styles.css](src/styles.css) |
-| Voice assets and playback | [public/voice](public/voice/), [useVoiceGuidance.ts](src/voice/useVoiceGuidance.ts) |
-| Session record | [recipeMemory.ts](src/memory/recipeMemory.ts) |
-| Dependencies | [requirements.txt](requirements.txt), [bridge requirements](bridge/requirements.txt), [utensil requirements](pi-utensils/requirements.txt), [package-lock.json](package-lock.json) |
-| Tests / historical events | [tests](tests/), [examples](examples/), [bridge fixtures](bridge/fixtures/) |
+| Utensil acquisition and publishing | `pi-utensils/`, its dependencies, and sensor configuration |
+| Bridge and message handling | `bridge/sensor_bridge.py`, `bridge/utensil_mqtt.py`, bridge dependencies |
+| Wearable acquisition and recognition | `motion_capture.py`, `motion_live.py`, `safe_mux.py`, `sensor_recovery.py` |
+| Recipe and interface | `src/`, `public/`, package manifest and lockfile |
+| Interaction design assets | Illustrations, styles, audio, and action/tool mappings |
+| Reconstruction instructions | Wiring/channel map, sensor mounting orientation, installation, startup, and troubleshooting |
+| Verification | Tests, representative event records, and expected outputs |
 
-**To recreate the system:** follow [HARDWARE.md](docs/HARDWARE.md), then [RUNNING.md](docs/RUNNING.md). The latter includes first-time installation, deployment to both Pis, all four terminal commands, MQTT credentials supplied at runtime, browser URL, diagnostics, and safe shutdown. Do not run two motion readers against the same bus. No password is committed.
+The verified reconstruction guide needs to explain physical assembly, sensor placement and channel assignments, dependency installation, network/MQTT configuration, the order for starting both Pis and the bridge, browser startup, and shutdown. Credentials should be supplied through local configuration rather than committed to the repository.
 
-## 7. Testing, observations, and iteration evidence
+The teammate report describes an action-specific heuristic recognizer and a separate simplified exhibition mode. The exact mode used in the five user tests still needs confirmation before relating those sessions to a specific recognition implementation. Manual progression must remain identified in either case.
 
-### Recorded technical interaction test
+## Reflection and next steps
 
-The archived [November 21 mixed-action record](tests/2026-11-21-mixed-actions.md) links the [JSON output](examples/mixed_session_20261121.jsonl). The developer performed the actions and later confirmed their intended sequence. This is a developer test, not a substitute for testing with independent human participants.
+Working on the utensil station showed me that reliable interaction depends on the physical object as well as the electronics and communication software. The glass-container issue was a concrete example: changing the surface underneath the salt container helped us address a detection problem without changing the intended user action.
 
-| Evidence from that run | What it supports | What it does not establish |
-|---|---|---|
-| Four reported head events: confirm → undo → next → confirm | Those events matched the developer's reported sequence | Population-level accuracy or false-positive rate |
-| One flip candidate and a cutting interval | Those actions were detected in that session | Every slow flip or individual knife stroke is recognized |
-| During actual continuous stirring, 4 twist-stroke candidates and 1 paired twist-cycle candidate were emitted | Stirring/twisting confusion is a real limitation | The cycle is not an additional independent dispensing event |
-| Last reported loop rate 25.01 Hz; zero reported read failures in this short run | Communication worked during this specific trace | Long-term stability or independent per-sensor sampling precision |
+Testing also changed how I think about a hands-free cooking interface. The system could accept input without a screen touch, yet users still depended on looking at the webpage and receiving guidance from us. Their request for a physical status object points toward an interaction that communicates acceptance and progress near the tools themselves.
 
-Later integration logs showed intermittent hand-sensor communication failures, configuration loss, and successful as well as failed recovery attempts. These observations motivated lock cleanup, batched configuration reads, explicit validity, and shorter recovery backoff. Automated tests exercise these software paths; they cannot certify the hardware connection or eliminate BNO055/mux compatibility issues.
+My priorities for another iteration would be to investigate the utensil fault through extended operation, make connection and sensor status easier to diagnose, and test a physical feedback prototype with users. Possible forms include a light near the tool station or a separate status object; these are proposed directions, not implemented features or specific preferences confirmed by our participants. Head-command recognition also needs to accommodate more variation in movement and sensor placement.
 
-### Software checks
+## Credits
 
-The archive includes tests for protocol handling, utensil message normalization, tool gates, recipe transitions, head/hand routing, mux lock cleanup, recovery scheduling, and the separately labeled exhibition alternative. The documented commands in [RUNNING.md](docs/RUNNING.md) reproduce the Python tests, TypeScript checks, and production build. Passing synthetic tests is not reported as human usability evidence.
-
-### Human user tests — evidence to add
-
-**ADD RESULTS:** Participant count, dates, real photographs/video, tasks, observations, verbatim feedback, and before/after design changes have not yet been supplied for this report. No participant scores, quotations, or success rates are invented here.
-
-The [user-test worksheet](docs/USER_TESTS.md) provides a proposed protocol and an empty evidence table. Use it to organize actual sessions, adapting it to what really happened rather than retroactively claiming a prescribed procedure was followed.
-
-| Round | Real participant / context | Task and observed behavior | Feedback | Resulting revision | Evidence |
-|---|---|---|---|---|---|
-| **TO ADD** | Anonymous ID; date; cooking experience | Actual task, mistakes, facilitator interventions | Verbatim quote or labeled paraphrase | What changed and how it was retested | Photo/video timestamp |
-
-Useful measurements include unintended head commands per minute, missed commands, classifier confusion against video labels, false utensil transitions, manual intervention counts, and completion time. Report denominators and invalid-data intervals. Do not interpret the recipe's stored animation time as independently verified stirring duration.
-
-> **ADD MEDIA — Users interacting with the device**
-> Place permission-cleared test photographs in `assets/user-tests/` and add a video link. Identify which interaction is autonomous, sensor-driven, manual, or facilitator-assisted. Keep participant identities anonymous unless permission explicitly allows attribution.
-
-## 8. Demonstration and testing video
-
-**ADD VIDEO LINK:** A real participant testing the assembled system is required. The link is intentionally not fabricated. Put the final link, thumbnail, date, and tested code commit in [assets/video/README.md](assets/video/README.md), then embed/link it here.
-
-The video should make the input/output connection visible: a participant picks up a tool, performs an action, sees feedback, confirms with a nod, returns the tool, advances, and recovers from an incorrect input. Include both the physical apparatus and the interface. Label any manual overrides and the recognition mode. A screen recording or animation alone does not document interaction with a human participant.
-
-Suggested edit: brief problem/setup → one complete interaction loop → all three head commands → selected hand/tool interactions → one recovery example → session memory → observed limitation and next iteration. This is a proposed shot list, not a description of footage already recorded.
-
-## 9. Reflection and next steps
-
-A central lesson was that intent, action evidence, and completion are different kinds of information. Giving them separate roles made the interaction easier to reason about: head gestures express intent, the hand classifier supplies evidence, and the user retains the final completion judgment. Tool context can protect the interface from an irrelevant candidate, but it does not improve the classifier's underlying accuracy.
-
-Reliability also changed the design priorities. Communication failures required explicit invalid states and recovery, not just adjusted recognition thresholds. A recoverable prototype is more useful than one that silently treats missing data as stillness, but repeated recovery is not an acceptable substitute for a stable sensing system.
-
-Next steps are to complete and document human tests, quantify confusion on held-out sessions and users, verify placement repeatability, resolve recurrent I²C failures, and evaluate whether the wearable burden is justified by the interaction benefit. Session-memory metrics also need to be checked against actual user observations before being interpreted as cooking performance.
-
-**ADD REFLECTION AFTER USER TESTS:** What surprised users? Which feedback changed the team's assumptions? Which revision improved an observed problem? Cite the relevant session and video timestamp.
-
-## 10. Contributions and acknowledgements
-
-| Member | Recorded responsibilities and implementation focus |
+| Member | Contribution |
 |---|---|
-| Jianing Li | Head-sensor investigation; wearable acquisition/debugging, action-event integration, Pi-to-web operation, and this individual-repository archive |
-| Aurora Jiaxin Shen | Hand-sensor testing contribution; recipe webpage and visual/audio interaction implementation |
-| Tzu-Yao Chang | Hand-sensor testing contribution; utensil proximity sensing and network publisher |
-| All three | Wearable form/placement discussion, recipe interaction design, and integration; **ADD** final verified division of assembly, user testing, video, and report work |
+| **Tzu-Yao Chang** | Utensil proximity detection and communication |
+| Jianing Li | Head/wearable sensing investigation, acquisition and debugging, action-event integration, and system operation, as documented in the shared report |
+| Aurora Jiaxin Shen | Recipe webpage, visual/audio interaction, and hand-sensor testing, as documented in the shared report |
+| Team | Interaction design, integration, rehearsals, and facilitated testing |
 
-The project draws on the course's Raspberry Pi, sensing, and distributed-interaction labs; Adafruit sensor libraries; and SparkFun/Qwiic conventions. Web and utensil source contributions are archived in this repository, with upstream references to [Aurora's project](https://github.com/aurorajxshen/Interactive-Lab-Hub/tree/Fall2026/Final%20Project) and [Tzu-Yao's sensors](https://github.com/ctyaaaaao/Interactive-Lab-Hub/tree/Fall2026/final_project/sensors). Voice generated with ElevenLabs (Sarah); matching recordings are bundled from the teammate project.
 
-ChatGPT/Codex assisted with software implementation/debugging, integration, report editing, and the code-derived technical diagrams. This assistance does not supply the student-only initial exploration material or replace actual user testing. Each member must retain the final deliverables in their own lab repository; this update covers Jianing's repository only.
-
-## Submission checklist
-
-- [x] Updated plan, motivation, scope, materials, and fall-back plan.
-- [x] Action-specific source code and implementation details archived in this repository.
-- [x] Reproduction/startup guide and generated technical diagrams.
-- [x] Documented development iterations and available historical test evidence.
-- [ ] Original student sketches and notes (no AI assistance).
-- [ ] Final physical build and interface photographs.
-- [ ] Actual human-participant test execution, feedback, and resulting iteration.
-- [ ] Working demonstration/testing video link with real participants.
-- [ ] Confirm final team contributions and exhibition date.
-- [ ] Copy the completed deliverables to every team member's individual lab repository.
