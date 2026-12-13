@@ -115,11 +115,8 @@ These observations are qualitative. We did not record per-command success counts
 
 ### Testing video
 
-[Watch the original user-testing clip](media/user_test.MOV)
+https://github.com/user-attachments/assets/db988291-3b46-4bb5-ab3d-86313312406e
 
-The clip records a participant wearing the assembled prototype at the cooking station with facilitators nearby. Sampled frames show head-position changes early in the clip, pouring water around 25 seconds, and handling the flour bag near the end. The laptop faces away from the camera, so the clip does not make the interface response readable or independently verify which commands were accepted. It documents a portion of a session rather than the entire recipe.
-
-For a clearer demonstration, add a short recording that shows the participant and readable interface together: pick up a tool, show the resulting tool-state change, perform a head command, and show its response. Identify any manual assistance. The existing clip should remain available as the original test record.
 
 ## Project plan and materials
 
